@@ -1,0 +1,128 @@
+version: '3.9'
+
+# ── NETWORKS ───────────────────────────────────────────────────────────────────
+# Isolated networks: app can only talk to db and redis
+# db and redis cannot be reached from outside without explicit exposure
+networks:
+  backend:
+    driver: bridge
+    internal: false
+  database:
+    driver: bridge
+    internal: true  # DB network is isolated — not reachable from host
+
+# ── VOLUMES ────────────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+# ── SERVICES ───────────────────────────────────────────────────────────────────
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: auth_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: secure_auth
+      POSTGRES_USER: auth_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme_in_production}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"  # Strong auth
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - database
+    # Security: don't expose DB port on host in production
+    # Only expose for local development debugging
+    ports:
+      - "127.0.0.1:5432:5432"  # Bind to localhost only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_user -d secure_auth"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Resource limits — prevent DoS via resource exhaustion
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+
+  # ── Redis ───────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: auth_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:-changeme_redis}
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save ""
+      --appendonly no
+      --loglevel warning
+    volumes:
+      - redis_data:/data
+    networks:
+      - database
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme_redis}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.25'
+
+  # ── Auth API ────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      target: development  # Use 'production' for prod deployments
+    container_name: auth_api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: secure_auth
+      DB_USER: auth_user
+      DB_PASSWORD: ${DB_PASSWORD:-changeme_in_production}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-changeme_redis}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-CHANGE_ME_64_BYTE_HEX_ACCESS_SECRET_HERE_12345678}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-CHANGE_ME_64_BYTE_HEX_REFRESH_SECRET_HERE_12345}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-CHANGE_ME_32_BYTE_HEX_ENCRYPTION_KEY_HERE123456}
+      BCRYPT_ROUNDS: 12
+    volumes:
+      - ./src:/app/src:ro  # Read-only source mount
+      - ./logs:/app/logs
+    ports:
+      - "3000:3000"
+    networks:
+      - backend
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'

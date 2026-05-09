@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Environment — NEVER commit secrets
+.env
+.env.local
+.env.production
+.env.staging
+
+# Logs — may contain PII or tokens
+logs/
+*.log
+
+# Test coverage
+coverage/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Build artifacts
+dist/
+build/
+
+# SSL certs — never commit
+*.pem
+*.key
+*.crt
+*.p12
+
+# Database dumps — may contain sensitive data
+*.sql
+*.dump
+
+# Temporary files
+tmp/
+temp/
